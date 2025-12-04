@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Astronomy Club</title>
+  <style>
+    html,body{height:100%;margin:0;padding:0;background:radial-gradient(circle at center,#0a0a12,#000 70%);font-family:'Courier New',monospace;color:#ffdcb4;overflow:hidden}
+    nav{position:absolute;top:0;width:100%;padding:1rem 2rem;display:flex;justify-content:space-between;align-items:center;z-index:20;background:rgba(0,0,0,0.28);backdrop-filter:blur(6px);border-bottom:1px solid #463b4a}
+    nav h2{font-size:1.4rem;letter-spacing:2px;color:#ffcd75;margin:0}
+    nav ul{display:flex;gap:1.2rem;list-style:none;margin:0;padding:0}
+    nav a{text-decoration:none;color:#ffe3b8;font-size:1.05rem}
+    #title{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);text-align:center;z-index:10;text-shadow:0 0 8px #ff9f5f;pointer-events:none}
+    h1{font-size:3.6rem;margin:0 0 .4rem;letter-spacing:4px}
+    p{font-size:1.2rem;opacity:.85;margin:0}
+    canvas{position:absolute;top:0;left:0;display:block}
+  </style>
+</head>
+<body>
+  <nav>
+    <h2>ASTRO CLUB</h2>
+    <ul>
+      <li><a href="#about">About</a></li>
+      <li><a href="#events">Events</a></li>
+      <li><a href="#gallery">Gallery</a></li>
+      <li><a href="#join">Join Us</a></li>
+    </ul>
+  </nav>
+
+  <div id="title">
+    <h1>Astronomy Club</h1>
+    <p>Retro Space Adventures Await</p>
+  </div>
+
+  <canvas id="boidsCanvas"></canvas>
+
+  <script>
+    (function () {
+      const canvas = document.getElementById('boidsCanvas');
+      const ctx = canvas.getContext('2d');
+
+      // Static background data
+      const STATIC_STARS = [];
+      const CONSTELLATIONS = [];
+
+      function initStaticSky(width, height) {
+        STATIC_STARS.length = 0;
+        CONSTELLATIONS.length = 0;
+
+        for (let i = 0; i < 180; i++) {
+          STATIC_STARS.push({
+            x: Math.random() * width,
+            y: Math.random() * height,
+            r: Math.random() * 1.3 + 0.3,
+            alpha: 0.6 + Math.random() * 0.4
+          });
+        }
+
+        // Create a couple of subtle constellations (random but fixed per load)
+        for (let c = 0; c < 3; c++) {
+          const pts = [];
+          const cx = Math.random() * width * 0.8 + width * 0.1;
+          const cy = Math.random() * height * 0.5 + height * 0.05;
+          for (let i = 0; i < 5 + Math.floor(Math.random() * 4); i++) {
+            pts.push({
+              x: cx + (Math.random() - 0.5) * (width * 0.18),
+              y: cy + (Math.random() - 0.5) * (height * 0.12)
+            });
+          }
+          CONSTELLATIONS.push(pts);
+        }
+      }
+
+      function resizeCanvas() {
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+        initStaticSky(canvas.width, canvas.height);
+      }
+      window.addEventListener('resize', resizeCanvas, { passive: true });
+      resizeCanvas();
+
+      // BOID / STAR FLOCK SETTINGS (kept but boid logic can be ignored if desired)
+      const NUM_BOIDS = 140;
+      const BOIDS = [];
+      const MAX_SPEED = 4.0;
+      const MAX_FORCE = 0.12;
+      const PERCEPTION_RADIUS = 110;
+      const SEPARATION_RADIUS = PERCEPTION_RADIUS * 0.5;
+
+      // Vector helpers
+      const Vec = {
+        add: (a, b) => ({ x: a.x + b.x, y: a.y + b.y }),
+        sub: (a, b) => ({ x: a.x - b.x, y: a.y - b.y }),
+        mul: (v, s) => ({ x: v.x * s, y: v.y * s }),
+        div: (v, s) => ({ x: v.x / s, y: v.y / s }),
+        mag: v => Math.hypot(v.x, v.y) || 1e-6,
+        normalize: v => {
+          const m = Math.hypot(v.x, v.y) || 1e-6; return { x: v.x / m, y: v.y / m };
+        },
+        limit: (v, max) => {
+          const m = Math.hypot(v.x, v.y);
+          if (m > max) {
+            const n = { x: v.x / m * max, y: v.y / m * max };
+            return n;
+          }
+          return v;
+        }
+      };
+
+      class Boid {
+        constructor() {
+          this.position = { x: Math.random() * canvas.width, y: Math.random() * canvas.height };
+          const a = Math.random() * Math.PI * 2;
+          this.velocity = { x: Math.cos(a) * (Math.random() * 1.6 + 0.4), y: Math.sin(a) * (Math.random() * 1.6 + 0.4) };
+          this.acceleration = { x: 0, y: 0 };
+          this.size = Math.random() * 2 + 1.5;
+        }
+        edges() {
+          const pad = 24;
+          if (this.position.x < -pad) this.position.x = canvas.width + pad;
+          if (this.position.x > canvas.width + pad) this.position.x = -pad;
+          if (this.position.y < -pad) this.position.y = canvas.height + pad;
+          if (this.position.y > canvas.height + pad) this.position.y = -pad;
+        }
+        flock(boids) {
+          let alignment = { x: 0, y: 0 };
+          let cohesion = { x: 0, y: 0 };
+          let separation = { x: 0, y: 0 };
+          let aCount = 0, cCount = 0, sCount = 0;
+          for (let other of boids) {
+            if (other === this) continue;
+            const d = Vec.mag(Vec.sub(this.position, other.position));
+            if (d < PERCEPTION_RADIUS) { alignment = Vec.add(alignment, other.velocity); cohesion = Vec.add(cohesion, other.position); aCount++; cCount++; }
+            if (d < SEPARATION_RADIUS) { const diff = Vec.sub(this.position, other.position); separation = Vec.add(separation, Vec.div(diff, d)); sCount++; }
+          }
+          if (aCount > 0) { alignment = Vec.div(alignment, aCount); alignment = Vec.normalize(alignment); alignment = Vec.mul(alignment, MAX_SPEED); alignment = Vec.sub(alignment, this.velocity); alignment = Vec.limit(alignment, MAX_FORCE); }
+          if (cCount > 0) { cohesion = Vec.div(cohesion, cCount); cohesion = Vec.sub(cohesion, this.position); cohesion = Vec.normalize(cohesion); cohesion = Vec.mul(cohesion, MAX_SPEED); cohesion = Vec.sub(cohesion, this.velocity); cohesion = Vec.limit(cohesion, MAX_FORCE); }
+          if (sCount > 0) { separation = Vec.div(separation, sCount); separation = Vec.normalize(separation); separation = Vec.mul(separation, MAX_SPEED); separation = Vec.sub(separation, this.velocity); separation = Vec.limit(separation, MAX_FORCE * 1.6); }
+
+          this.applyForce(Vec.mul(alignment, 1.0));
+          this.applyForce(Vec.mul(cohesion, 0.9));
+          this.applyForce(Vec.mul(separation, 1.6));
+        }
+        applyForce(f) { this.acceleration = Vec.add(this.acceleration, f); }
+        update() {
+          this.velocity = Vec.add(this.velocity, this.acceleration);
+          this.velocity = Vec.mul(this.velocity, 0.98);
+          this.velocity = Vec.limit(this.velocity, MAX_SPEED);
+          this.position = Vec.add(this.position, this.velocity);
+          this.edges();
+          this.acceleration = { x: 0, y: 0 };
+        }
+        draw(ctx) {
+          const x = this.position.x, y = this.position.y, r = this.size;
+          const grad = ctx.createRadialGradient(x, y, 0, x, y, r * 6);
+          grad.addColorStop(0, 'rgba(255,240,200,0.95)');
+          grad.addColorStop(0.4, 'rgba(255,200,120,0.5)');
+          grad.addColorStop(1, 'rgba(255,200,120,0)');
+          ctx.fillStyle = grad; ctx.beginPath(); ctx.arc(x, y, r * 6, 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.fillStyle = 'rgba(255,245,220,1)'; ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+
+      for (let i = 0; i < NUM_BOIDS; i++) BOIDS.push(new Boid());
+
+      function drawBackground() {
+        // subtle nebula vignette
+        const vg = ctx.createRadialGradient(canvas.width/2, canvas.height/2, canvas.width/6, canvas.width/2, canvas.height/2, Math.max(canvas.width, canvas.height));
+        vg.addColorStop(0, 'rgba(10,10,18,0)'); vg.addColorStop(1, 'rgba(0,0,0,0.42)'); ctx.fillStyle = vg; ctx.fillRect(0,0,canvas.width,canvas.height);
+
+        // static stars
+        for (const s of STATIC_STARS) {
+          ctx.beginPath(); ctx.fillStyle = `rgba(230,240,255,${s.alpha})`; ctx.arc(s.x, s.y, s.r, 0, Math.PI*2); ctx.fill();
+        }
+
+        // constellations
+        ctx.strokeStyle = 'rgba(160,170,255,0.36)'; ctx.lineWidth = 1;
+        for (const c of CONSTELLATIONS) {
+          ctx.beginPath();
+          for (let i = 0; i < c.length; i++) {
+            const p = c[i];
+            if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+          }
+          ctx.stroke();
+          // draw small nodes
+          for (const p of c) { ctx.beginPath(); ctx.fillStyle = 'rgba(210,230,255,0.9)'; ctx.arc(p.x, p.y, 2, 0, Math.PI*2); ctx.fill(); }
+        }
+      }
+
+      function animate() {
+        ctx.clearRect(0,0,canvas.width,canvas.height);
+        drawBackground();
+        for (let b of BOIDS) b.flock(BOIDS);
+        for (let b of BOIDS) { b.update(); b.draw(ctx); }
+        requestAnimationFrame(animate);
+      }
+
+      // start
+      animate();
+
+      // debug
+      window.__ASTRO_BOIDS = { BOIDS, STATIC_STARS, CONSTELLATIONS };
+    })();
+  </script>
+</body>
+</html>
